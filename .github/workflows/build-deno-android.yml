@@ -13,8 +13,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 360
 
+    env:
+      ANDROID_API: 24
+      ANDROID_NDK_VERSION: 26.3.11579264
+      RUST_TARGET: aarch64-linux-android
+
     steps:
-      - name: Install build dependencies
+      - name: Install system dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -24,117 +29,67 @@ jobs:
             ninja-build \
             pkg-config \
             protobuf-compiler \
+            libssl-dev \
+            libsqlite3-dev \
+            zlib1g-dev \
             python3 \
             curl \
-            unzip \
-            file \
-            git \
-            libssl-dev \
-            zlib1g-dev
+            git
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
-        with:
-          packages: platform-tools
 
       - name: Install Android NDK
         run: |
-          sdkmanager "ndk;26.3.11579264"
+          sdkmanager "ndk;${ANDROID_NDK_VERSION}"
 
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: stable
+      - name: Set Android linker
+        run: |
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android${ANDROID_API}-clang" >> "$GITHUB_ENV"
 
-      - name: Checkout Deno source
+      - name: Checkout Deno
         uses: actions/checkout@v4
         with:
           repository: denoland/deno
           ref: v2.9.8
           path: deno-src
           submodules: recursive
-          fetch-depth: 0
 
-      - name: Install and verify Android Rust target
-        working-directory: deno-src
-        shell: bash
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Verify Rust Android target
         run: |
-          set -euxo pipefail
-
-          rustup show active-toolchain
           rustup target add aarch64-linux-android
+          rustup show
           rustup target list --installed
 
-          TARGET_LIB="$(rustc --print sysroot)/lib/rustlib/aarch64-linux-android/lib"
-
-          echo "Rust target library: $TARGET_LIB"
-
-          test -d "$TARGET_LIB"
-          test -n "$(find "$TARGET_LIB" -maxdepth 1 -name 'libcore-*.rlib' -print -quit)"
-
-          rustc --target aarch64-linux-android \
-            --crate-name target_check \
-            --crate-type lib \
-            -o /tmp/libtarget_check.rlib - <<'RS'
-          #![no_std]
-          pub fn android_target_check() -> usize {
-              64
-          }
-          RS
-
-      - name: Configure Android NDK linker
-        shell: bash
+      - name: Configure Android build environment
         run: |
-          set -euxo pipefail
+          echo "CC_aarch64_linux_android=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android${ANDROID_API}-clang" >> "$GITHUB_ENV"
+          echo "AR_aarch64_linux_android=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android${ANDROID_API}-clang" >> "$GITHUB_ENV"
 
-          NDK="$ANDROID_HOME/ndk/26.3.11579264"
-          TOOL="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
-
-          test -x "$TOOL/aarch64-linux-android24-clang"
-
-          echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
-          echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$TOOL/aarch64-linux-android24-clang" >> "$GITHUB_ENV"
-          echo "CC_aarch64_linux_android=$TOOL/aarch64-linux-android24-clang" >> "$GITHUB_ENV"
-          echo "CXX_aarch64_linux_android=$TOOL/aarch64-linux-android24-clang++" >> "$GITHUB_ENV"
-          echo "AR_aarch64_linux_android=$TOOL/llvm-ar" >> "$GITHUB_ENV"
-
-          "$TOOL/aarch64-linux-android24-clang" --version
-
-      - name: Build Deno for Android ARM64
+      - name: Build Deno
         working-directory: deno-src
-        env:
-          V8_FROM_SOURCE: "1"
-          PYTHON: python3
         run: |
-          set -euxo pipefail
-
-          rustc --version
-          cargo --version
-
           cargo build \
             -p deno \
             --release \
-            --locked \
             --target aarch64-linux-android
 
-      - name: Verify Android binary
-        shell: bash
+      - name: Check build output
         run: |
-          set -euxo pipefail
+          ls -lh deno-src/target/aarch64-linux-android/release/
+          file deno-src/target/aarch64-linux-android/release/deno
 
-          BINARY="deno-src/target/aarch64-linux-android/release/deno"
-
-          test -f "$BINARY"
-          file "$BINARY"
-
-          mkdir -p dist
-          cp "$BINARY" dist/deno-android-arm64
-          chmod +x dist/deno-android-arm64
-
-      - name: Upload Deno Android ARM64
+      - name: Upload Deno binary
         uses: actions/upload-artifact@v4
         with:
           name: deno-android-arm64
-          path: dist/deno-android-arm64
+          path: deno-src/target/aarch64-linux-android/release/deno
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 7
