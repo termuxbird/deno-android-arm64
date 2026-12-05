@@ -40,11 +40,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang llvm-dev libclang-dev
           clang --version
+
           LIBCLANG_FILE="$(find /usr/lib /usr/local/lib -type f -name 'libclang.so*' 2>/dev/null | sort -V | tail -n 1)"
           if [ -z "$LIBCLANG_FILE" ]; then
             echo "ERROR: libclang shared library not found"
             exit 1
           fi
+
           LIBCLANG_DIR="$(dirname "$LIBCLANG_FILE")"
           echo "LIBCLANG_PATH=$LIBCLANG_DIR" >> "$GITHUB_ENV"
           echo "Using libclang: $LIBCLANG_FILE"
@@ -57,20 +59,25 @@ jobs:
       - name: Install Android NDK
         run: |
           SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
+
           if [ -z "$SDKMANAGER" ]; then
             echo "ERROR: sdkmanager not found"
             exit 1
           fi
+
           set +o pipefail
           yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses
           set -o pipefail
+
           "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --install "ndk;${ANDROID_NDK_VERSION}"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION" >> "$GITHUB_ENV"
 
       - name: Configure Android linker
         run: |
           NDK_BIN="$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin"
+
           test -x "$NDK_BIN/aarch64-linux-android${ANDROID_API}-clang"
+
           echo "CC_aarch64_linux_android=$NDK_BIN/aarch64-linux-android${ANDROID_API}-clang" >> "$GITHUB_ENV"
           echo "CXX_aarch64_linux_android=$NDK_BIN/aarch64-linux-android${ANDROID_API}-clang++" >> "$GITHUB_ENV"
           echo "AR_aarch64_linux_android=$NDK_BIN/llvm-ar" >> "$GITHUB_ENV"
@@ -84,6 +91,15 @@ jobs:
           path: deno-src
           submodules: recursive
 
+      - name: Checkout complete rusty_v8 source
+        uses: actions/checkout@v4
+        with:
+          repository: denoland/rusty_v8
+          ref: v150.4.0
+          path: rusty_v8
+          submodules: recursive
+          fetch-depth: 1
+
       - name: Setup required Rust toolchain
         uses: dtolnay/rust-toolchain@master
         with:
@@ -94,59 +110,81 @@ jobs:
         run: |
           rustup toolchain install "$RUST_VERSION" --profile minimal
           rustup target add --toolchain "$RUST_VERSION" "$RUST_TARGET"
+
           rustc +"$RUST_VERSION" --version
           rustup target list --installed --toolchain "$RUST_VERSION"
+
           TARGET_LIBDIR="$(rustc +"$RUST_VERSION" --print target-libdir --target "$RUST_TARGET")"
           test -f "$TARGET_LIBDIR"/libcore-*.rlib
 
-      - name: Fetch Rust dependencies and patch V8 Android GN default
+      - name: Use full rusty_v8 checkout and patch Android GN default
         working-directory: deno-src
         run: |
-          cargo +"$RUST_VERSION" fetch --locked --target "$RUST_TARGET"
+          test -f ../rusty_v8/third_party/icu/common/icudtl.dat
+          test -f ../rusty_v8/build/android/pylib/results/presentation/test_results_presentation.pydeps
+
           python3 - <<'PY'
           from pathlib import Path
 
-          matches = list(Path.home().glob(
-              ".cargo/registry/src/*/v8-150.4.0/build/config/android/BUILD.gn"
-          ))
-          if len(matches) != 1:
-              raise SystemExit(
-                  f"Expected one V8 Android BUILD.gn, found {len(matches)}: {matches}"
-              )
+          manifest = Path("Cargo.toml")
+          source = manifest.read_text()
 
-          path = matches[0]
-          source = path.read_text()
+          patch = '\n[patch.crates-io]\nv8 = { path = "../rusty_v8" }\n'
+
+          if '[patch.crates-io]' in source:
+              raise SystemExit("Unexpected existing [patch.crates-io] section")
+
+          manifest.write_text(source.rstrip() + patch)
+
+          gn_file = Path("../rusty_v8/build/config/android/BUILD.gn")
+          gn_source = gn_file.read_text()
+
           marker = 'config("compiler") {'
-          if marker not in source:
-              raise SystemExit(f"Could not find compiler config in {path}")
 
           declaration = (
               'if (!defined(android_ndk_version)) {\n'
               '  android_ndk_version = "r26c"\n'
               '}\n\n'
           )
-          if "if (!defined(android_ndk_version))" not in source:
-              source = source.replace(marker, declaration + marker, 1)
-              path.write_text(source)
 
-          print(f"Patched {path}")
+          if marker not in gn_source:
+              raise SystemExit(f"Could not find {marker!r} in {gn_file}")
+
+          if "if (!defined(android_ndk_version))" not in gn_source:
+              gn_file.write_text(
+                  gn_source.replace(marker, declaration + marker, 1)
+              )
+
+          print("Using complete rusty_v8 source checkout.")
           PY
 
-      - name: Verify V8 build dependencies
+      - name: Update lockfile for local rusty_v8 source
+        working-directory: deno-src
+        run: |
+          cargo +"$RUST_VERSION" update -p v8 --precise 150.4.0
+          cargo +"$RUST_VERSION" fetch --locked --target "$RUST_TARGET"
+
+      - name: Verify V8 build dependencies and source files
         run: |
           python3 --version
           clang --version
           llvm-config --version
+
           test -n "$LIBCLANG_PATH"
           find "$LIBCLANG_PATH" -maxdepth 1 -name 'libclang.so*'
+
           pkg-config --modversion glib-2.0 gmodule-2.0 gobject-2.0 gthread-2.0
 
-      - name: Build Deno with V8 from source
+          test -f rusty_v8/third_party/icu/common/icudtl.dat
+          test -f rusty_v8/build/android/pylib/results/presentation/test_results_presentation.pydeps
+
+      - name: Build Deno with V8 from complete source
         working-directory: deno-src
         run: |
           cargo +"$RUST_VERSION" build \
             -p deno \
             --release \
+            --locked \
             --target "$RUST_TARGET" \
             -vv
 
