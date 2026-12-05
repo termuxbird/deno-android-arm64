@@ -1,3 +1,4 @@
+
 name: Build Deno Android ARM64
 
 on:
@@ -17,6 +18,7 @@ jobs:
       ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
       ANDROID_API: 24
       ANDROID_NDK_VERSION: 26.3.11579264
+      RUST_VERSION: 1.95.0
       RUST_TARGET: aarch64-linux-android
 
     steps:
@@ -40,7 +42,6 @@ jobs:
 
       - name: Verify Android SDK
         run: |
-          echo "ANDROID_HOME=$ANDROID_HOME"
           test -d "$ANDROID_HOME"
           find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager
 
@@ -52,8 +53,6 @@ jobs:
             echo "ERROR: sdkmanager not found"
             exit 1
           fi
-
-          echo "Using sdkmanager: $SDKMANAGER"
 
           set +o pipefail
           yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses
@@ -81,26 +80,41 @@ jobs:
           path: deno-src
           submodules: recursive
 
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+      - name: Setup required Rust toolchain
+        uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: 1.95.0
           targets: aarch64-linux-android
 
-      - name: Verify build environment
+      - name: Explicitly install Android target
         run: |
-          rustc --version
-          cargo --version
-          rustup target list --installed
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup target add --toolchain "$RUST_VERSION" "$RUST_TARGET"
+
+      - name: Verify Rust target and core crate
+        run: |
+          rustc +"$RUST_VERSION" --version
+          cargo +"$RUST_VERSION" --version
+          rustup target list --installed --toolchain "$RUST_VERSION"
+
+          TARGET_LIBDIR="$(rustc +"$RUST_VERSION" --print target-libdir --target "$RUST_TARGET")"
+
+          echo "Target library directory: $TARGET_LIBDIR"
+          ls -lh "$TARGET_LIBDIR"
+
+          test -f "$TARGET_LIBDIR"/libcore-*.rlib
+
+      - name: Verify build dependencies
+        run: |
           pkg-config --modversion glib-2.0 gmodule-2.0 gobject-2.0 gthread-2.0
-          "$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" --version
 
       - name: Build Deno
         working-directory: deno-src
         run: |
-          cargo build \
+          cargo +"$RUST_VERSION" build \
             -p deno \
             --release \
-            --target aarch64-linux-android
+            --target "$RUST_TARGET"
 
       - name: Check build output
         run: |
