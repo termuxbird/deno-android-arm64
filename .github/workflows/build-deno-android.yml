@@ -1,4 +1,3 @@
-
 name: Build Deno Android ARM64
 
 on:
@@ -14,6 +13,8 @@ jobs:
     timeout-minutes: 360
 
     env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
       ANDROID_API: 24
       ANDROID_NDK_VERSION: 26.3.11579264
       RUST_TARGET: aarch64-linux-android
@@ -32,21 +33,45 @@ jobs:
             libssl-dev \
             libsqlite3-dev \
             zlib1g-dev \
+            libglib2.0-dev \
             python3 \
             curl \
             git
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Verify Android SDK
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          test -d "$ANDROID_HOME"
+          find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager
 
       - name: Install Android NDK
         run: |
-          sdkmanager "ndk;${ANDROID_NDK_VERSION}"
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
 
-      - name: Set Android linker
-        run: |
+          if [ -z "$SDKMANAGER" ]; then
+            echo "ERROR: sdkmanager not found"
+            exit 1
+          fi
+
+          echo "Using sdkmanager: $SDKMANAGER"
+
+          set +o pipefail
+          yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses
+          set -o pipefail
+
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --install "ndk;${ANDROID_NDK_VERSION}"
+
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION" >> "$GITHUB_ENV"
-          echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android${ANDROID_API}-clang" >> "$GITHUB_ENV"
+
+      - name: Configure Android linker
+        run: |
+          NDK_BIN="$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin"
+
+          test -x "$NDK_BIN/aarch64-linux-android${ANDROID_API}-clang"
+
+          echo "CC_aarch64_linux_android=$NDK_BIN/aarch64-linux-android${ANDROID_API}-clang" >> "$GITHUB_ENV"
+          echo "AR_aarch64_linux_android=$NDK_BIN/llvm-ar" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$NDK_BIN/aarch64-linux-android${ANDROID_API}-clang" >> "$GITHUB_ENV"
 
       - name: Checkout Deno
         uses: actions/checkout@v4
@@ -61,17 +86,13 @@ jobs:
         with:
           targets: aarch64-linux-android
 
-      - name: Verify Rust Android target
+      - name: Verify build environment
         run: |
-          rustup target add aarch64-linux-android
-          rustup show
+          rustc --version
+          cargo --version
           rustup target list --installed
-
-      - name: Configure Android build environment
-        run: |
-          echo "CC_aarch64_linux_android=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android${ANDROID_API}-clang" >> "$GITHUB_ENV"
-          echo "AR_aarch64_linux_android=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar" >> "$GITHUB_ENV"
-          echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android${ANDROID_API}-clang" >> "$GITHUB_ENV"
+          pkg-config --modversion glib-2.0 gmodule-2.0 gobject-2.0 gthread-2.0
+          "$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" --version
 
       - name: Build Deno
         working-directory: deno-src
