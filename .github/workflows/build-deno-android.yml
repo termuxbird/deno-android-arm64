@@ -20,6 +20,9 @@ jobs:
       ANDROID_NDK_VERSION: 26.3.11579264
       RUST_VERSION: 1.95.0
       RUST_TARGET: aarch64-linux-android
+      V8_FROM_SOURCE: "1"
+      PYTHON: python3
+      LIBCLANG_PATH: /usr/lib/llvm-21/lib
 
     steps:
       - name: Install system dependencies
@@ -36,9 +39,13 @@ jobs:
             libsqlite3-dev \
             zlib1g-dev \
             libglib2.0-dev \
+            libclang-21-dev \
+            llvm-21 \
             python3 \
+            python3-pip \
             curl \
-            git
+            git \
+            unzip
 
       - name: Verify Android SDK
         run: |
@@ -69,6 +76,7 @@ jobs:
           test -x "$NDK_BIN/aarch64-linux-android${ANDROID_API}-clang"
 
           echo "CC_aarch64_linux_android=$NDK_BIN/aarch64-linux-android${ANDROID_API}-clang" >> "$GITHUB_ENV"
+          echo "CXX_aarch64_linux_android=$NDK_BIN/aarch64-linux-android${ANDROID_API}-clang++" >> "$GITHUB_ENV"
           echo "AR_aarch64_linux_android=$NDK_BIN/llvm-ar" >> "$GITHUB_ENV"
           echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$NDK_BIN/aarch64-linux-android${ANDROID_API}-clang" >> "$GITHUB_ENV"
 
@@ -86,35 +94,34 @@ jobs:
           toolchain: 1.95.0
           targets: aarch64-linux-android
 
-      - name: Explicitly install Android target
+      - name: Install and verify Rust target
         run: |
           rustup toolchain install "$RUST_VERSION" --profile minimal
           rustup target add --toolchain "$RUST_VERSION" "$RUST_TARGET"
 
-      - name: Verify Rust target and core crate
-        run: |
           rustc +"$RUST_VERSION" --version
-          cargo +"$RUST_VERSION" --version
           rustup target list --installed --toolchain "$RUST_VERSION"
 
           TARGET_LIBDIR="$(rustc +"$RUST_VERSION" --print target-libdir --target "$RUST_TARGET")"
-
-          echo "Target library directory: $TARGET_LIBDIR"
-          ls -lh "$TARGET_LIBDIR"
-
           test -f "$TARGET_LIBDIR"/libcore-*.rlib
 
-      - name: Verify build dependencies
+      - name: Verify V8 build dependencies
         run: |
+          python3 --version
+          clang-21 --version
+          test -f "$LIBCLANG_PATH/libclang.so"
           pkg-config --modversion glib-2.0 gmodule-2.0 gobject-2.0 gthread-2.0
 
-      - name: Build Deno
+      - name: Build Deno with V8 from source
         working-directory: deno-src
         run: |
+          echo "Building V8 from source for Android ARM64"
+
           cargo +"$RUST_VERSION" build \
             -p deno \
             --release \
-            --target "$RUST_TARGET"
+            --target "$RUST_TARGET" \
+            -vv
 
       - name: Check build output
         run: |
