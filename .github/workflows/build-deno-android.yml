@@ -22,7 +22,6 @@ jobs:
       RUST_TARGET: aarch64-linux-android
       V8_FROM_SOURCE: "1"
       PYTHON: python3
-      LIBCLANG_PATH: /usr/lib/llvm-21/lib
 
     steps:
       - name: Install system dependencies
@@ -30,7 +29,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             build-essential \
-            clang \
             cmake \
             ninja-build \
             pkg-config \
@@ -39,13 +37,42 @@ jobs:
             libsqlite3-dev \
             zlib1g-dev \
             libglib2.0-dev \
-            libclang-21-dev \
-            llvm-21 \
             python3 \
             python3-pip \
             curl \
             git \
-            unzip
+            unzip \
+            wget \
+            gnupg \
+            lsb-release
+
+      - name: Install LLVM and Clang
+        run: |
+          wget -qO /tmp/llvm.sh https://apt.llvm.org/llvm.sh
+          sudo bash /tmp/llvm.sh
+
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang \
+            llvm-dev \
+            libclang-dev
+
+          echo "Clang version:"
+          clang --version
+
+          LIBCLANG_FILE="$(find /usr/lib /usr/local/lib \
+            -type f -name 'libclang.so*' 2>/dev/null \
+            | sort -V | tail -n 1)"
+
+          if [ -z "$LIBCLANG_FILE" ]; then
+            echo "ERROR: libclang shared library not found"
+            exit 1
+          fi
+
+          LIBCLANG_DIR="$(dirname "$LIBCLANG_FILE")"
+          echo "LIBCLANG_PATH=$LIBCLANG_DIR" >> "$GITHUB_ENV"
+
+          echo "Using libclang: $LIBCLANG_FILE"
 
       - name: Verify Android SDK
         run: |
@@ -54,7 +81,8 @@ jobs:
 
       - name: Install Android NDK
         run: |
-          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" \
+            -type f -name sdkmanager | sort -V | tail -n 1)"
 
           if [ -z "$SDKMANAGER" ]; then
             echo "ERROR: sdkmanager not found"
@@ -65,7 +93,8 @@ jobs:
           yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses
           set -o pipefail
 
-          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --install "ndk;${ANDROID_NDK_VERSION}"
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" \
+            --install "ndk;${ANDROID_NDK_VERSION}"
 
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION" >> "$GITHUB_ENV"
 
@@ -108,15 +137,15 @@ jobs:
       - name: Verify V8 build dependencies
         run: |
           python3 --version
-          clang-21 --version
-          test -f "$LIBCLANG_PATH/libclang.so"
+          clang --version
+          llvm-config --version
+          test -n "$LIBCLANG_PATH"
+          find "$LIBCLANG_PATH" -maxdepth 1 -name 'libclang.so*'
           pkg-config --modversion glib-2.0 gmodule-2.0 gobject-2.0 gthread-2.0
 
       - name: Build Deno with V8 from source
         working-directory: deno-src
         run: |
-          echo "Building V8 from source for Android ARM64"
-
           cargo +"$RUST_VERSION" build \
             -p deno \
             --release \
