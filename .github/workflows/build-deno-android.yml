@@ -9,6 +9,7 @@ permissions:
 
 jobs:
   build:
+    name: Build Deno for Android ARM64
     runs-on: ubuntu-24.04
     timeout-minutes: 360
 
@@ -17,8 +18,19 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            build-essential clang cmake ninja-build pkg-config \
-            protobuf-compiler python3 curl unzip file git
+            build-essential \
+            clang \
+            cmake \
+            ninja-build \
+            pkg-config \
+            protobuf-compiler \
+            python3 \
+            curl \
+            unzip \
+            file \
+            git \
+            libssl-dev \
+            zlib1g-dev
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
@@ -26,7 +38,13 @@ jobs:
           packages: platform-tools
 
       - name: Install Android NDK
-        run: sdkmanager "ndk;26.3.11579264"
+        run: |
+          sdkmanager "ndk;26.3.11579264"
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
 
       - name: Checkout Deno source
         uses: actions/checkout@v4
@@ -37,27 +55,32 @@ jobs:
           submodules: recursive
           fetch-depth: 0
 
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-linux-android
-
-      - name: Verify Rust Android target
+      - name: Install and verify Android Rust target
+        working-directory: deno-src
         shell: bash
         run: |
           set -euxo pipefail
-          rustup show
+
+          rustup show active-toolchain
           rustup target add aarch64-linux-android
           rustup target list --installed
 
-          SYSROOT="$(rustc --print sysroot)"
-          TARGET_LIB="$SYSROOT/lib/rustlib/aarch64-linux-android/lib"
+          TARGET_LIB="$(rustc --print sysroot)/lib/rustlib/aarch64-linux-android/lib"
 
-          echo "Rust sysroot: $SYSROOT"
+          echo "Rust target library: $TARGET_LIB"
+
           test -d "$TARGET_LIB"
-          ls "$TARGET_LIB" | head
-
           test -n "$(find "$TARGET_LIB" -maxdepth 1 -name 'libcore-*.rlib' -print -quit)"
+
+          rustc --target aarch64-linux-android \
+            --crate-name target_check \
+            --crate-type lib \
+            -o /tmp/libtarget_check.rlib - <<'RS'
+          #![no_std]
+          pub fn android_target_check() -> usize {
+              64
+          }
+          RS
 
       - name: Configure Android NDK linker
         shell: bash
@@ -77,29 +100,30 @@ jobs:
 
           "$TOOL/aarch64-linux-android24-clang" --version
 
-      - name: Test Rust Android compilation
-        run: |
-          rustc --target aarch64-linux-android --print target-libdir
-          rustc --target aarch64-linux-android \
-            --crate-name target_check \
-            --crate-type lib \
-            -o /tmp/libtarget_check.rlib - <<'RS'
-          #![no_std]
-          pub fn android_target_check() -> usize { 64 }
-          RS
-
       - name: Build Deno for Android ARM64
         working-directory: deno-src
         env:
           V8_FROM_SOURCE: "1"
           PYTHON: python3
-        run: cargo build -p deno --release --locked --target aarch64-linux-android
+        run: |
+          set -euxo pipefail
+
+          rustc --version
+          cargo --version
+
+          cargo build \
+            -p deno \
+            --release \
+            --locked \
+            --target aarch64-linux-android
 
       - name: Verify Android binary
+        shell: bash
         run: |
-          set -euo pipefail
+          set -euxo pipefail
 
           BINARY="deno-src/target/aarch64-linux-android/release/deno"
+
           test -f "$BINARY"
           file "$BINARY"
 
