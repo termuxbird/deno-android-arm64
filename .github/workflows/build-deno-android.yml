@@ -1,4 +1,3 @@
-
 name: Build Deno Android ARM64
 
 on:
@@ -100,6 +99,22 @@ jobs:
           path: rusty_v8
           submodules: recursive
           fetch-depth: 1
+
+      - name: Link Android NDK into rusty_v8 toolchain path
+        run: |
+          NDK_LINK="$GITHUB_WORKSPACE/rusty_v8/third_party/android_toolchain/ndk"
+
+          test -d "$ANDROID_NDK_HOME"
+          test -f "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include/stdlib.h"
+
+          mkdir -p "$(dirname "$NDK_LINK")"
+          rm -rf "$NDK_LINK"
+          ln -s "$ANDROID_NDK_HOME" "$NDK_LINK"
+
+          test -f "$NDK_LINK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include/stdlib.h"
+
+          echo "rusty_v8 Android NDK sysroot linked successfully"
+          readlink -f "$NDK_LINK"
 
       - name: Setup required Rust toolchain
         uses: dtolnay/rust-toolchain@master
