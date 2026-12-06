@@ -109,9 +109,11 @@ jobs:
       - name: Install and verify Rust target
         run: |
           rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup component add rustfmt --toolchain "$RUST_VERSION"
           rustup target add --toolchain "$RUST_VERSION" "$RUST_TARGET"
 
           rustc +"$RUST_VERSION" --version
+          rustfmt +"$RUST_VERSION" --version
           rustup target list --installed --toolchain "$RUST_VERSION"
 
           TARGET_LIBDIR="$(rustc +"$RUST_VERSION" --print target-libdir --target "$RUST_TARGET")"
@@ -200,3 +202,4 @@ jobs:
           path: deno-src/target/aarch64-linux-android/release/deno
           if-no-files-found: error
           retention-days: 7
+          
