@@ -39,17 +39,17 @@ jobs:
           sudo bash /tmp/llvm.sh
           sudo apt-get update
           sudo apt-get install -y clang llvm-dev libclang-dev
+
           clang --version
 
           LIBCLANG_FILE="$(find /usr/lib /usr/local/lib -type f -name 'libclang.so*' 2>/dev/null | sort -V | tail -n 1)"
+
           if [ -z "$LIBCLANG_FILE" ]; then
-            echo "ERROR: libclang shared library not found"
+            echo "ERROR: libclang not found"
             exit 1
           fi
 
-          LIBCLANG_DIR="$(dirname "$LIBCLANG_FILE")"
-          echo "LIBCLANG_PATH=$LIBCLANG_DIR" >> "$GITHUB_ENV"
-          echo "Using libclang: $LIBCLANG_FILE"
+          echo "LIBCLANG_PATH=$(dirname "$LIBCLANG_FILE")" >> "$GITHUB_ENV"
 
       - name: Verify Android SDK
         run: |
@@ -70,6 +70,7 @@ jobs:
           set -o pipefail
 
           "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --install "ndk;${ANDROID_NDK_VERSION}"
+
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION" >> "$GITHUB_ENV"
 
       - name: Configure Android linker
@@ -114,16 +115,14 @@ jobs:
 
           rustc +"$RUST_VERSION" --version
           rustfmt +"$RUST_VERSION" --version
-          rustup target list --installed --toolchain "$RUST_VERSION"
 
           TARGET_LIBDIR="$(rustc +"$RUST_VERSION" --print target-libdir --target "$RUST_TARGET")"
           test -f "$TARGET_LIBDIR"/libcore-*.rlib
 
-      - name: Use full rusty_v8 checkout and patch Android GN default
+      - name: Configure rusty_v8 source
         working-directory: deno-src
         run: |
           test -f ../rusty_v8/third_party/icu/common/icudtl.dat
-          test -f ../rusty_v8/build/android/pylib/results/presentation/test_results_presentation.pydeps
 
           python3 - <<'PY'
           from pathlib import Path
@@ -150,39 +149,55 @@ jobs:
           )
 
           if marker not in gn_source:
-              raise SystemExit(f"Could not find {marker!r} in {gn_file}")
+              raise SystemExit("Android GN compiler configuration not found")
 
           if "if (!defined(android_ndk_version))" not in gn_source:
               gn_file.write_text(
                   gn_source.replace(marker, declaration + marker, 1)
               )
 
-          print("Using complete rusty_v8 source checkout.")
+          print("rusty_v8 source configured successfully")
           PY
 
-      - name: Update lockfile for local rusty_v8 source
+      - name: Install Chromium Linux AMD64 sysroot
+        run: |
+          SYSROOT_INSTALLER="rusty_v8/build/linux/sysroot_scripts/install-sysroot.py"
+
+          if [ ! -f "$SYSROOT_INSTALLER" ]; then
+            echo "ERROR: Sysroot installer not found"
+            find rusty_v8/build -iname '*sysroot*' -print | head -50
+            exit 1
+          fi
+
+          python3 "$SYSROOT_INSTALLER" --arch=amd64
+
+          test -d rusty_v8/build/linux/debian_bullseye_amd64-sysroot
+
+          echo "Chromium AMD64 sysroot installed successfully"
+
+      - name: Update lockfile
         working-directory: deno-src
         run: |
           cargo +"$RUST_VERSION" update -p v8 --precise 150.4.0
           cargo +"$RUST_VERSION" fetch --locked --target "$RUST_TARGET"
 
-      - name: Verify V8 build dependencies and source files
+      - name: Verify build dependencies
         run: |
           python3 --version
           clang --version
           llvm-config --version
 
           test -n "$LIBCLANG_PATH"
-          find "$LIBCLANG_PATH" -maxdepth 1 -name 'libclang.so*'
+          test -f rusty_v8/third_party/icu/common/icudtl.dat
+          test -d rusty_v8/build/linux/debian_bullseye_amd64-sysroot
 
           pkg-config --modversion glib-2.0 gmodule-2.0 gobject-2.0 gthread-2.0
 
-          test -f rusty_v8/third_party/icu/common/icudtl.dat
-          test -f rusty_v8/build/android/pylib/results/presentation/test_results_presentation.pydeps
-
-      - name: Build Deno with V8 from complete source
+      - name: Build Deno for Android ARM64
         working-directory: deno-src
         run: |
+          unset CARGO_MAKEFLAGS
+
           cargo +"$RUST_VERSION" build \
             -p deno \
             --release \
@@ -202,4 +217,3 @@ jobs:
           path: deno-src/target/aarch64-linux-android/release/deno
           if-no-files-found: error
           retention-days: 7
-          
